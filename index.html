@@ -14,9 +14,12 @@ input,button{font:inherit;padding:8px 12px;margin:3px;border-radius:10px;border:
 #cross{left:50%;top:50%;transform:translate(-50%,-50%);width:36px;height:36px;border:3px solid #fff;border-radius:50%}
 #fire{right:30px;bottom:30px;width:100px;height:100px;border-radius:50%;background:#ff4d6d;border:3px solid #fff;font-weight:700}
 #flash{inset:0;background:#f00;opacity:0;pointer-events:none}
+#enemy{left:0;right:0;top:62%;font-size:24px;font-weight:700;color:#ff3355;text-shadow:0 0 4px #000;pointer-events:none}
+#dmg{left:0;right:0;top:25%;font-size:36px;font-weight:700;color:#ffd633;text-shadow:0 0 5px #000;pointer-events:none}
 </style></head><body>
 <video id="cam" autoplay playsinline muted></video>
 <div id="cross" class="ui"></div><div id="hud" class="ui"></div>
+<div id="enemy" class="ui"></div><div id="dmg" class="ui"></div>
 <button id="fire" class="ui">FIRE</button><div id="flash" class="ui"></div>
 <div id="menu" class="ui page"><h2>Light Wars Camera</h2>
 <input id="name" placeholder="Your name" maxlength="10"><br>
@@ -33,26 +36,42 @@ const isColor=[h=>h<12||h>345,h=>h>40&&h<65,h=>h>90&&h<165,h=>h>195&&h<250];
 let room,all,me,players={},code,admin=false,started=false,dead=false,lastShot=0,lastHp=100;
 const canvas=document.createElement("canvas");canvas.width=canvas.height=20;
 const g=canvas.getContext("2d",{willReadFrequently:true});
-function seen(){
-  const v=$("cam"),size=Math.min(v.videoWidth,v.videoHeight)*.08;if(!size)return -1;
-  g.drawImage(v,(v.videoWidth-size)/2,(v.videoHeight-size)/2,size,size,0,0,20,20);
-  const d=g.getImageData(0,0,20,20).data,n=[0,0,0,0];
+function sample(dx,dy){
+  const v=$("cam"),size=Math.min(v.videoWidth,v.videoHeight)*.08,n=[0,0,0,0];
+  g.drawImage(v,(v.videoWidth-size)/2+dx*size,(v.videoHeight-size)/2+dy*size,size,size,0,0,20,20);
+  const d=g.getImageData(0,0,20,20).data;let dark=0,skin=0;
   for(let i=0;i<d.length;i+=4){
     const r=d[i],gr=d[i+1],b=d[i+2],max=Math.max(r,gr,b),c=max-Math.min(r,gr,b);
-    if(max<60||c/max<.45)continue;
+    if(max<60){dark++;continue}
+    if(!c)continue;
     let h=max==r?(gr-b)/c:max==gr?(b-r)/c+2:(r-gr)/c+4;h=(h*60+360)%360;
-    isColor.forEach((f,k)=>{if(f(h))n[k]++});
+    if(h>5&&h<40&&c/max>.2&&c/max<.65)skin++;
+    if(c/max>.45)isColor.forEach((f,k)=>{if(f(h))n[k]++});
   }
-  const best=Math.max(...n);return best>140?n.indexOf(best):-1;
+  const best=Math.max(...n);
+  return{color:best>140?n.indexOf(best):-1,dark,skin};
+}
+function seen(){
+  if(!$("cam").videoWidth)return null;
+  // "down" and "side" inside the camera frame depend on how the screen is turned
+  const tall=innerHeight>innerWidth,at=(side,down)=>tall?sample(-down,side):sample(side,down);
+  const mid=at(0,0);
+  if(mid.color>=0)return{color:mid.color,part:"BODY",dmg:10};
+  const low=[at(0,1.5).color,at(0,2.5).color].find(c=>c>=0);
+  if(low===undefined)return null;
+  if(mid.dark>240&&at(-1.5,0).color===low&&at(1.5,0).color===low)return{color:low,part:"PHONE",dmg:20};
+  if(mid.dark+mid.skin>140)return{color:low,part:"HEAD",dmg:50};
+  return null;
 }
 $("fire").onpointerdown=()=>{
   if(!started||dead||Date.now()-lastShot<600)return;
   lastShot=Date.now();navigator.vibrate&&navigator.vibrate(40);
-  const color=seen(),id=Object.keys(players).find(k=>k!==me&&players[k].c===color);
+  const hit=seen(),id=hit&&Object.keys(players).find(k=>k!==me&&players[k].c===hit.color&&players[k].hp>0);
   $("cross").style.borderColor=id?"#0f0":"#ffac33";setTimeout(()=>$("cross").style.borderColor="#fff",200);
   if(!id)return;
+  $("dmg").textContent=hit.part+" -"+hit.dmg;clearTimeout(window.dt);window.dt=setTimeout(()=>$("dmg").textContent="",800);
   let killed=false;
-  all.child(id+"/hp").transaction(h=>{if(h===null)return h;if(h<=0)return;killed=h<=20;return h-20},(e,ok)=>{if(ok&&killed)all.child(me+"/k").transaction(k=>(k||0)+1)},false);
+  all.child(id+"/hp").transaction(h=>{if(h===null)return h;if(h<=0)return;killed=h<=hit.dmg;return Math.max(0,h-hit.dmg)},(e,ok)=>{if(ok&&killed)all.child(me+"/k").transaction(k=>(k||0)+1)},false);
 };
 function sync(snap){
   players=Object.fromEntries(Object.entries(snap.val()||{}).filter(([,p])=>p.name));
@@ -69,6 +88,12 @@ function sync(snap){
   if(m.hp<=0&&!dead){dead=true;setTimeout(()=>{all.child(me).update({hp:100});dead=false},5000)}
   $("hud").textContent=(dead?"You're down! Wait 5 seconds":"Health "+m.hp)+"  |  "+Object.values(players).map(p=>p.name+" "+p.k).join(", ");
 }
+setInterval(()=>{
+  if(!started)return;
+  const hit=seen(),p=hit&&Object.entries(players).find(([k,p])=>k!==me&&p.c===hit.color&&p.hp>0);
+  $("enemy").textContent=p?"▲ ENEMY: "+p[1].name+" ▲":"";
+  $("cross").style.background=p?"#ff335566":"transparent";
+},250);
 async function enter(creating){
   let typed=$("code").value.trim();
   if(!creating&&!/^\d{4}$/.test(typed))return alert("Enter the 4 digit code");
