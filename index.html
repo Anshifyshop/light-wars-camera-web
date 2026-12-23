@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Light Wars Camera</title>
+<style>
+body{margin:0;overflow:hidden;background:#171230;color:#fff;font-family:system-ui,sans-serif;text-align:center;touch-action:manipulation;-webkit-user-select:none;user-select:none;position:fixed;inset:0}
+video{position:absolute;left:50%;top:50%;width:100%;height:100%;object-fit:cover;transform:translate(-50%,-50%)}
+@media (orientation:portrait){body{inset:auto;left:100vw;top:0;width:100vh;height:100vw;transform-origin:0 0;transform:rotate(90deg)}video{width:100vw;height:100vh;transform:translate(-50%,-50%) rotate(-90deg)}}
+.ui{position:absolute}
+.page{inset:0;overflow:auto;background:#171230;z-index:2}
+input,button{font:inherit;padding:8px 12px;margin:3px;border-radius:10px;border:1px solid #6b58b5;background:#261e4d;color:#fff}
+#lobby,#start{display:none}
+#hud{top:10px;left:0;right:0;font-weight:700;text-shadow:0 1px 3px #000}
+#cross{left:50%;top:50%;transform:translate(-50%,-50%);width:36px;height:36px;border:3px solid #fff;border-radius:50%}
+#fire{right:30px;bottom:30px;width:100px;height:100px;border-radius:50%;background:#ff4d6d;border:3px solid #fff;font-weight:700}
+#flash{inset:0;background:#f00;opacity:0;pointer-events:none}
+</style></head><body>
+<video id="cam" autoplay playsinline muted></video>
+<div id="cross" class="ui"></div><div id="hud" class="ui"></div>
+<button id="fire" class="ui">FIRE</button><div id="flash" class="ui"></div>
+<div id="menu" class="ui page"><h2>Light Wars Camera</h2>
+<input id="name" placeholder="Your name" maxlength="10"><br>
+<button id="create">Create room</button><br>
+<input id="code" placeholder="4 digit code" inputmode="numeric" maxlength="4"><button id="join">Join room</button></div>
+<div id="lobby" class="ui page"><h2 id="title"></h2><p id="mine"></p><div id="list"></div><button id="start">Start game</button></div>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-app-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-database-compat.js"></script>
+<script>
+const DB_URL="https://uncle-brownie-556fd-default-rtdb.firebaseio.com";
+const $=id=>document.getElementById(id);
+const COLORS=["Red","Yellow","Green","Blue"];
+const isColor=[h=>h<12||h>345,h=>h>40&&h<65,h=>h>90&&h<165,h=>h>195&&h<250];
+let room,all,me,players={},code,admin=false,started=false,dead=false,lastShot=0,lastHp=100;
+const canvas=document.createElement("canvas");canvas.width=canvas.height=20;
+const g=canvas.getContext("2d",{willReadFrequently:true});
+function seen(){
+  const v=$("cam"),size=Math.min(v.videoWidth,v.videoHeight)*.08;if(!size)return -1;
+  g.drawImage(v,(v.videoWidth-size)/2,(v.videoHeight-size)/2,size,size,0,0,20,20);
+  const d=g.getImageData(0,0,20,20).data,n=[0,0,0,0];
+  for(let i=0;i<d.length;i+=4){
+    const r=d[i],gr=d[i+1],b=d[i+2],max=Math.max(r,gr,b),c=max-Math.min(r,gr,b);
+    if(max<60||c/max<.45)continue;
+    let h=max==r?(gr-b)/c:max==gr?(b-r)/c+2:(r-gr)/c+4;h=(h*60+360)%360;
+    isColor.forEach((f,k)=>{if(f(h))n[k]++});
+  }
+  const best=Math.max(...n);return best>140?n.indexOf(best):-1;
+}
+$("fire").onpointerdown=()=>{
+  if(!started||dead||Date.now()-lastShot<600)return;
+  lastShot=Date.now();navigator.vibrate&&navigator.vibrate(40);
+  const color=seen(),id=Object.keys(players).find(k=>k!==me&&players[k].c===color);
+  $("cross").style.borderColor=id?"#0f0":"#ffac33";setTimeout(()=>$("cross").style.borderColor="#fff",200);
+  if(!id)return;
+  let killed=false;
+  all.child(id+"/hp").transaction(h=>{if(h===null)return h;if(h<=0)return;killed=h<=20;return h-20},(e,ok)=>{if(ok&&killed)all.child(me+"/k").transaction(k=>(k||0)+1)},false);
+};
+function sync(snap){
+  players=Object.fromEntries(Object.entries(snap.val()||{}).filter(([,p])=>p.name));
+  $("list").textContent="";
+  for(const id in players){
+    const d=document.createElement("div");d.textContent=players[id].name+" wears "+COLORS[players[id].c];
+    if(admin&&id!==me){const b=document.createElement("button");b.textContent="Kick";b.onclick=()=>{room.child("kicked/"+id).set(true);all.child(id).remove()};d.appendChild(b)}
+    $("list").appendChild(d);
+  }
+  const m=players[me];if(!m)return;
+  $("mine").textContent="Wear a bright "+COLORS[m.c].toUpperCase()+" shirt";
+  if(m.hp<lastHp){$("flash").style.opacity=.5;setTimeout(()=>$("flash").style.opacity=0,150)}
+  lastHp=m.hp;
+  if(m.hp<=0&&!dead){dead=true;setTimeout(()=>{all.child(me).update({hp:100});dead=false},5000)}
+  $("hud").textContent=(dead?"You're down! Wait 5 seconds":"Health "+m.hp)+"  |  "+Object.values(players).map(p=>p.name+" "+p.k).join(", ");
+}
+async function enter(creating){
+  let typed=$("code").value.trim();
+  if(!creating&&!/^\d{4}$/.test(typed))return alert("Enter the 4 digit code");
+  $("create").disabled=$("join").disabled=true;
+  const fail=t=>{alert(t);$("create").disabled=$("join").disabled=false};
+  try{await document.documentElement.requestFullscreen();await screen.orientation.lock("landscape")}catch(e){}
+  try{$("cam").srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}})}
+  catch(e){return fail("Camera blocked. Open the game from an https link and allow the camera.")}
+  try{
+    firebase.apps.length||firebase.initializeApp({databaseURL:DB_URL});
+    let exists;
+    do{
+      if(creating)typed=String(Math.floor(1000+Math.random()*9000));
+      room=firebase.database().ref("lightwars/ar-"+typed);
+      exists=(await room.child("admin").get()).exists();
+    }while(creating&&exists);
+    if(!creating&&!exists)return fail("Room not found");
+    code=typed;all=room.child("p");
+    const used=Object.values((await all.get()).val()||{}).map(p=>p.c);
+    const c=[0,1,2,3].find(i=>!used.includes(i));
+    if(c===undefined)return fail("Room is full (4 players)");
+    const ref=all.push();me=ref.key;
+    await ref.onDisconnect().remove();
+    await ref.set({name:$("name").value.trim()||"Player",c,hp:100,k:0});
+    if(creating){admin=true;await room.child("admin").set(me);$("start").style.display="inline-block"}
+    $("menu").style.display="none";$("lobby").style.display="block";$("title").textContent="Room code: "+code;
+    all.on("value",sync);
+    $("start").onclick=()=>room.child("state").set("playing");
+    room.child("state").on("value",v=>{if(v.val()==="playing"){started=true;$("lobby").style.display="none"}});
+    room.child("kicked/"+me).on("value",k=>{if(k.val()){all.off();ref.remove();alert("The admin removed you");location.reload()}});
+  }catch(e){fail("Database error: "+e.message)}
+}
+$("create").onclick=()=>enter(true);
+$("join").onclick=()=>enter(false);
+</script>
+</body></html>
